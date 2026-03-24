@@ -7,6 +7,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+try:
+    import anthropic
+    ANTHROPIC_AVAILABLE = True
+except ImportError:
+    ANTHROPIC_AVAILABLE = False
+
 class DataCollectionAgent:
     def __init__(self, config_path="config.yaml"):
         self.config_path = config_path
@@ -46,9 +52,35 @@ class DataCollectionAgent:
         else:
             raise ValueError("source должен быть 'hf' или 'kaggle'")
 
-    def scrape(self, url, selector):
+    def _get_selector_from_claude(self, url):
+        if not ANTHROPIC_AVAILABLE:
+            raise ImportError("Библиотека anthropic не установлена")
+        api_key = os.getenv("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise ValueError("ANTHROPIC_API_KEY не задан в .env")
+        client = anthropic.Anthropic(api_key=api_key)
+        prompt = f"Для страницы {url} предложи CSS-селектор для извлечения основного текстового контента. Ответь только селектором."
+        response = client.messages.create(
+            model="claude-3-5-sonnet-20241022",
+            max_tokens=100,
+            temperature=0,
+            system="Отвечай только CSS-селектором.",
+            messages=[{"role": "user", "content": prompt}]
+        )
+        selector = response.content[0].text.strip().strip('"').strip("'")
+        return selector if selector else None
+
+    def scrape(self, url, selector=None, use_claude=True):
+        if selector is None and use_claude and ANTHROPIC_AVAILABLE and os.getenv("ANTHROPIC_API_KEY"):
+            selector = self._get_selector_from_claude(url)
+            if selector:
+                print(f"Claude рекомендовал селектор: {selector}")
+            else:
+                raise ValueError("Claude не вернул селектор, укажите его вручную")
+        elif selector is None:
+            raise ValueError("Необходимо указать selector или установить ANTHROPIC_API_KEY")
         if not selector:
-            raise ValueError("Необходимо указать selector")
+            raise ValueError("Селектор пуст")
         response = requests.get(url, timeout=10)
         response.raise_for_status()
         soup = BeautifulSoup(response.text, 'html.parser')
@@ -88,7 +120,7 @@ class DataCollectionAgent:
                 elif src["type"] == "kaggle_dataset":
                     df = self.load_dataset(src["name"], "kaggle")
                 elif src["type"] == "scrape":
-                    df = self.scrape(src["url"], src["selector"])
+                    df = self.scrape(src["url"], src.get("selector"), src.get("use_claude", True))
                 elif src["type"] == "api":
                     df = self.fetch_api(src["endpoint"], src.get("params"))
                 else:
